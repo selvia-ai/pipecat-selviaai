@@ -97,7 +97,7 @@ class RoomLink(AvatarLink):
             raise SelviaAIError("LiveKitRoom.transport must be a running LiveKitTransport") from e
         bot = self._room.local_participant.identity
         grants = api.VideoGrants(
-            room_join=True, room=w.room_name, can_publish=True, can_subscribe=True
+            room_join=True, room=w.room_name, can_publish=True, can_subscribe=False
         )
         token = (
             api.AccessToken(w.api_key, w.api_secret)
@@ -202,10 +202,7 @@ class RoomLink(AvatarLink):
         await self._note(cue=cue, **({"segment": stream} if stream else {}))
 
     async def listen(self, listening: bool):
-        """See :meth:`AvatarLink.listen`. Nothing to send: LiveKit tells the avatar who is speaking.
-
-        The avatar subscribes to nobody's audio or video in the room.
-        """
+        """See :meth:`AvatarLink.listen`. Not sent in a room."""
 
     async def _note(self, **note):
         try:

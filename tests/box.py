@@ -6,6 +6,7 @@ news about it, as with the real avatar.
 
 import asyncio
 import base64
+import contextlib
 import fractions
 import json
 from collections import deque
@@ -71,6 +72,10 @@ class Box:
         self.ws = self.signal = None
         self.sounding, self.relays = False, []
         self.media, self.slow, self.live = True, 0.0, set()
+        self.away, self.deaf = (
+            set(),
+            False,
+        )  # sockets that can't be opened; takes speech, says nothing
         self.pcs, self.servers, self.end_reason = [], [], "session_limit"
 
     async def __aenter__(self):
@@ -126,6 +131,8 @@ class Box:
     # -- picture and sound --
 
     async def signalling(self, ws):
+        if "picture" in self.away:
+            return await ws.close(1011)
         self.signal, pc = ws, None
         await ws.send('{"type": "config", "peerConnectionOptions": {}}')
         async for raw in ws:
@@ -144,7 +151,8 @@ class Box:
 
     async def tell(self, kind, name):
         if self.ws:
-            await self.ws.send(json.dumps({"type": f"agent.{kind}", "source_event_id": name}))
+            with contextlib.suppress(websockets.ConnectionClosed):
+                await self.ws.send(json.dumps({"type": f"agent.{kind}", "source_event_id": name}))
 
     async def next_step(self):
         if not self.speech:
@@ -162,11 +170,16 @@ class Box:
     # -- the speech --
 
     async def render(self, ws):
+        if "speech" in self.away:
+            return await ws.close(1011)
         self.ws, self.rate = ws, int(ws.request.path.split("sample_rate=")[1])
+        self.speech.clear()  # every connection starts anew
         await ws.send('{"type": "session.state_updated", "state": "connected"}')
         async for raw in ws:
             m = json.loads(raw) if isinstance(raw, str) else {"type": "more"}
             self.got.append(m)
+            if self.deaf:
+                continue
             if m["type"] in ("agent.speak", "more"):
                 pcm = raw if m["type"] == "more" else base64.b64decode(m["audio"])
                 samples = np.repeat(np.frombuffer(pcm, "<i2"), 48000 // self.rate)

@@ -52,6 +52,7 @@ _SPEECH_RATES = (16000, 22050, 24000, 44100, 48000)
 _LAG = 0.5  # seconds from the bot's voice to the avatar's
 _TAIL = (0.3, 0.8)  # her last sound arrives this long after the news that she is done
 _PICTURES_BACK = 3  # her sound takes 0.1 s longer through the bot than her picture (30 a second)
+_NOT_SAID = 5.0  # an utterance she has not begun this long after its time is given up
 _NO_MORE_SOUND = 3.0  # an utterance without an end is over after this silence, as in Pipecat
 _PATIENCE = 8.0  # the bot starts talking by itself if the avatar takes longer than this
 _START_CANCEL = 10.0
@@ -87,7 +88,7 @@ class SelviaAIVideoService(AIService):
 
     Place it between the TTS service and ``transport.output()``.
     The bot keeps its own ears, brain and voice. The avatar speaks that voice with matching lips,
-    face and gestures, listens while the visitor talks, and stops at once when interrupted.
+    face and gestures, and stops at once when interrupted.
 
     The picture comes back through the bot and goes out through any Pipecat transport. With
     ``livekit_room`` the avatar joins your LiveKit room itself instead: sharper, and the bot has no
@@ -335,7 +336,8 @@ class SelviaAIVideoService(AIService):
             if await self._say(frame):
                 return
         elif isinstance(frame, TTSStoppedFrame):
-            self._own_voice = False
+            if self._own_voice:  # these words are not for the avatar's face any more
+                self._own_voice, self._text = False, ""
             if self._utterance:  # follows when the avatar is done
                 return await self._end_utterance()
         elif isinstance(frame, TTSStartedFrame):
@@ -359,7 +361,8 @@ class SelviaAIVideoService(AIService):
         seconds = len(frame.audio) / (2 * frame.num_channels * frame.sample_rate)
         if not self._utterance and not self._own_voice:
             # a voice that is still to be heard ends first: the two must not talk at once
-            if not self._link or (not self._saying and self._due_until > now):
+            up = self._link and self._link.up
+            if not up or (not self._saying and self._due_until > now):
                 self._own_voice = True
             else:
                 if not self._saying:
@@ -370,6 +373,8 @@ class SelviaAIVideoService(AIService):
                 )
                 self._saying.append(self._utterance)
                 self._all_said.clear()
+                if len(self._saying) == 1:
+                    self._expect(self._utterance)
         utterance = self._utterance
         self._due_until = max(arrived, self._due_until) + int(seconds * 1e9)
         if not utterance or not self._link:
@@ -519,12 +524,36 @@ class SelviaAIVideoService(AIService):
             await self.push_frame(TTSStoppedFrame(context_id=utterance.context_id))
         elif utterance.heard:
             await self.broadcast_frame(BotStoppedSpeakingFrame)
-        if not self._saying:
+        if self._saying:
+            self._expect(self._saying[0])
+        else:
             self._all_said.set()
 
+    def _expect(self, utterance: _Utterance):
+        """It is this one's turn: if the avatar does not begin it, nothing after it would be heard."""
+        if not self._where:
+            due = (utterance.begins + self._shift - self.get_clock().get_time()) / 1e9
+            self._later(self._must_have_begun(utterance), max(due, 0) + _NOT_SAID)
+
+    async def _must_have_begun(self, utterance: _Utterance):
+        if utterance.started or not self._saying or self._saying[0] is not utterance:
+            return
+        logger.warning(f"{self}: the avatar did not say what it was given")
+        if self._utterance is utterance:  # the bot says the rest itself
+            self._utterance, self._own_voice = None, True
+        if self._link:
+            await self._link.end(utterance.id)
+        await self._over(utterance)
+
     async def _on_dropped(self):
+        """Until the connection is back, the bot speaks with its own voice."""
         logger.warning(f"{self}: the connection to the avatar broke, connecting again")
         self._utterance = None
+        if not self._saying:
+            return
+        self._due_until = 0
+        if self._link:  # it must not say that later
+            await self._link.interrupt()
         for utterance in list(self._saying):
             await self._over(utterance)
 

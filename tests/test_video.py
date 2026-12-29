@@ -353,6 +353,98 @@ async def test_connections_break():
         assert not b.up.all(ErrorFrame) and box.live
 
 
+@pytest.mark.parametrize("which", ["speech", "picture"])
+async def test_own_voice_while_a_connection_is_down(which):
+    """What is said in the gap is heard, and the avatar speaks again afterwards."""
+    async with Box() as box, bot(box) as b:
+        await asyncio.wait_for(b.ready.wait(), 10)
+        await say(b, 3.0)
+        await until(lambda: b.out.seconds() > 0.5)
+        box.away.add(which)
+        await (box.ws if which == "speech" else box.signal).close(1011)
+        await until(lambda: b.up.all(BotStoppedSpeakingFrame))
+        spoken, before = len(box.said("agent.speak")), b.out.seconds()
+        await say(b, 0.8, context="gap")
+        await until(lambda: len(b.up.all(BotStoppedSpeakingFrame)) == 2)
+        assert 0.7 < b.out.seconds() - before < 0.9
+        assert len(box.said("agent.speak")) == spoken  # the bot said it itself
+        assert b.down.all(TTSStoppedFrame)[-1].context_id == "gap"
+
+        box.away.clear()
+        await until(lambda: b.avatar._link.up)
+        await asyncio.sleep(0.4)  # what she was saying fades
+        before = b.out.seconds()
+        await say(b, 0.6, context="d")
+        await until(lambda: len(b.up.all(BotStoppedSpeakingFrame)) == 3)
+        assert 0.45 < b.out.seconds() - before < 0.75
+        assert len(box.said("agent.speak")) == spoken + 1  # the avatar said it
+        assert not b.up.all(ErrorFrame) and box.live
+
+
+async def test_rest_of_a_reply_after_the_connection_broke():
+    async with Box() as box, bot(box) as b:
+        await asyncio.wait_for(b.ready.wait(), 10)
+        await say(b, 0.8, end=False)
+        await until(lambda: b.out.seconds() > 0.4)
+        box.away.add("speech")
+        await box.ws.close(1011)
+        await until(lambda: not b.avatar._link.up and not b.avatar._saying)
+        before = b.out.seconds()
+        await say(b, 1.0)
+        await until(lambda: b.out.seconds() - before > 0.85)
+
+        box.away.clear()
+        await until(lambda: b.avatar._link.up)
+        await asyncio.sleep(0.4)
+        before = b.out.seconds()
+        await say(b, 0.6, context="d")
+        await until(lambda: b.out.seconds() - before > 0.45)
+        assert len(box.said("agent.speak")) == 2
+
+
+@pytest.mark.parametrize("which", ["speech", "picture"])
+async def test_connection_that_does_not_come_back(monkeypatch, which):
+    """The bot goes on alone, says so, and the session is not billed any longer."""
+    monkeypatch.setattr(stream, "_GIVE_UP_SECS", 1.0)
+    async with Box() as box, bot(box) as b:
+        await asyncio.wait_for(b.ready.wait(), 10)
+        box.away.add(which)
+        await (box.ws if which == "speech" else box.signal).close(1011)
+        await until(lambda: b.left and not box.live)
+        await until(lambda: b.up.all(ErrorFrame))
+        await say(b, 0.6, context="own")
+        await until(lambda: b.up.all(BotStoppedSpeakingFrame))
+        assert 0.5 < b.out.seconds() < 0.7
+
+
+async def test_picture_stops():
+    """The signalling stays, but nothing arrives any more: connect again."""
+    async with Box() as box, bot(box) as b:
+        await asyncio.wait_for(b.ready.wait(), 10)
+        first = b.out.pictures
+        await until(lambda: b.out.pictures > first + 5)
+        await box.pcs[0].close()
+        await until(lambda: len(box.pcs) == 2 and b.avatar._link.up)
+        await say(b, 0.6)
+        await until(lambda: b.up.all(BotStoppedSpeakingFrame))
+        assert 0.45 < b.out.seconds() < 0.75 and not b.up.all(ErrorFrame)
+
+
+async def test_avatar_does_not_say_it(monkeypatch):
+    """What is never begun must not hold up what comes after it."""
+    monkeypatch.setattr(video, "_NOT_SAID", 0.8)
+    async with Box() as box, bot(box) as b:
+        await asyncio.wait_for(b.ready.wait(), 10)
+        box.deaf = True
+        await say(b, 0.6, context="lost")
+        await until(lambda: box.said("agent.speak_end"))
+        box.deaf = False
+        await until(lambda: b.up.all(BotStoppedSpeakingFrame) and not b.avatar._saying)
+        await say(b, 0.6, context="d")
+        await until(lambda: len(b.up.all(BotStoppedSpeakingFrame)) == 2)
+        assert 0.45 < b.out.seconds() < 0.75
+
+
 async def test_room_reports_after_an_interruption():
     """The avatar's reports have no names: a late one must not end the next utterance."""
     news = []

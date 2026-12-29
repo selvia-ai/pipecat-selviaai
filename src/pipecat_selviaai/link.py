@@ -31,6 +31,11 @@ class LinkCallbacks:
 class AvatarLink(ABC):
     """Carries the bot's speech to the avatar and reports what became of it."""
 
+    @property
+    def up(self) -> bool:
+        """Whether the avatar can be spoken with now; False while a connection is being restored."""
+        return True
+
     @abstractmethod
     async def connect(self, session: dict):
         """Reach the avatar of a session that was just started; returns once it can speak.

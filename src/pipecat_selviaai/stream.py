@@ -9,6 +9,7 @@
 import asyncio
 import base64
 import json
+import time
 from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,6 +25,9 @@ from pipecat_selviaai.link import AvatarLink, LinkCallbacks
 
 _CONNECT_TIMEOUT = 15.0
 _RETRY_SECS = 0.5
+_GIVE_UP_SECS = 20.0  # a connection that is not back after this will not come back
+_NO_PICTURE_SECS = 5.0  # pictures always flow, also when she is silent
+_PING = {"ping_interval": 5, "ping_timeout": 10}  # find out soon that the other side is gone
 _MAX_PIECE = 480_000  # bytes of speech in one message; the avatar takes 1 MB
 _SESSION_OVER = (4001, 4002, 4003)  # ended, replaced, token no longer valid
 
@@ -46,6 +50,11 @@ class SpeechSocket:
         self._open: str | None = None  # the utterance that is getting sound
         self._closing = False
 
+    @property
+    def ready(self) -> bool:
+        """Whether the avatar takes speech now."""
+        return self._ready.is_set()
+
     async def wait_ready(self):
         """Wait until the avatar takes speech."""
         await self._ready.wait()
@@ -55,7 +64,7 @@ class SpeechSocket:
         while not self._closing:
             code = None
             try:
-                async with websockets.connect(self._url, max_size=None) as self._ws:
+                async with websockets.connect(self._url, max_size=None, **_PING) as self._ws:
                     async for raw in self._ws:
                         if isinstance(raw, str):
                             await self._on_message(json.loads(raw))
@@ -143,6 +152,7 @@ class Viewer:
         ice_servers: list[dict],
         on_picture: Callable[[av.VideoFrame], Awaitable[None]],
         on_sound: Callable[[av.AudioFrame], Awaitable[None]],
+        on_dropped: Callable[[], Awaitable[None]],
         on_lost: Callable[[str], Awaitable[None]],
     ):
         """Initialize the viewer.
@@ -152,12 +162,14 @@ class Viewer:
             ice_servers: Relays for a bot that can't be reached directly, e.g. behind a NAT gateway.
             on_picture: Gets every video frame.
             on_sound: Gets every audio frame, silence included.
+            on_dropped: Told when picture and sound stopped; they are being restored.
             on_lost: Told when the session is over.
         """
         page = urlsplit(player_url)
         sid = parse_qs(page.query).get("sid", [""])[0]
         self._url = f"{'wss' if page.scheme == 'https' else 'ws'}://{page.netloc}/?sid={sid}"
-        self._on_picture, self._on_sound, self._on_lost = on_picture, on_sound, on_lost
+        self._on_picture, self._on_sound = on_picture, on_sound
+        self._on_dropped, self._on_lost = on_dropped, on_lost
         self._seen = asyncio.Event()
         self._pc: RTCPeerConnection | None = None
         self._ws: websockets.ClientConnection | None = None
@@ -165,6 +177,11 @@ class Viewer:
         self._ice: RTCConfiguration | None = None
         self._tasks: set[asyncio.Future] = set()
         self._closing = False
+
+    @property
+    def seen(self) -> bool:
+        """Whether picture and sound arrive now."""
+        return self._seen.is_set()
 
     async def wait_seen(self):
         """Wait for the first picture."""
@@ -175,7 +192,7 @@ class Viewer:
         while not self._closing:
             code, reason = None, ""
             try:
-                async with websockets.connect(self._url, max_size=None) as self._ws:
+                async with websockets.connect(self._url, max_size=None, **_PING) as self._ws:
                     async for raw in self._ws:
                         await self._on_message(json.loads(raw))
                     code, reason = self._ws.close_code, self._ws.close_reason or ""
@@ -183,11 +200,15 @@ class Viewer:
                 code, reason = (e.rcvd.code, e.rcvd.reason) if e.rcvd else (None, "")
             except (OSError, TimeoutError, websockets.WebSocketException) as e:
                 logger.debug(f"Selvia AI: signalling: {type(e).__name__}")
+            was_seen = self._seen.is_set()
+            self._seen.clear()
             await self._hang_up()
             if self._closing:
                 return
             if code == 1001 and reason.startswith("session"):
                 return await self._on_lost("the session has ended")
+            if was_seen:
+                await self._on_dropped()
             await asyncio.sleep(_RETRY_SECS)
 
     async def close(self):
@@ -244,30 +265,36 @@ class Viewer:
                 await self._pc.addIceCandidate(ice)
 
     async def _answer(self, sdp: str):
-        if self._pc:
-            await self._pc.close()
+        before, self._pc = self._pc, None
+        if before:
+            await before.close()
         self._pc = pc = RTCPeerConnection(self._ice)
-        pc.on("track", lambda track: self._soon(self._read(track)))
+        pc.on("track", lambda track: self._soon(self._read(pc, track)))
 
         @pc.on("connectionstatechange")
         async def changed():
-            if pc is self._pc and pc.connectionState == "failed":
-                logger.warning("Selvia AI: no connection for the avatar's picture, trying again")
-                if self._ws:
-                    await self._ws.close()
+            if pc.connectionState == "failed":
+                await self._again(pc)
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp, "offer"))
         await pc.setLocalDescription(await pc.createAnswer())
         await self._ws.send(json.dumps({"type": "answer", "sdp": pc.localDescription.sdp}))
 
-    async def _read(self, track):
-        hand_on = self._on_picture if track.kind == "video" else self._on_sound
+    async def _again(self, pc: RTCPeerConnection):
+        """Connect once more, unless that has happened already."""
+        if pc is self._pc and self._ws:
+            logger.warning("Selvia AI: no connection for the avatar's picture, trying again")
+            await self._ws.close()
+
+    async def _read(self, pc: RTCPeerConnection, track):
+        video = track.kind == "video"
+        hand_on = self._on_picture if video else self._on_sound
         while True:
             try:
-                frame = await track.recv()
-            except MediaStreamError:
-                return
-            if track.kind == "video":
+                frame = await asyncio.wait_for(track.recv(), _NO_PICTURE_SECS if video else None)
+            except (MediaStreamError, TimeoutError):
+                return await self._again(pc)
+            if video:
                 self._seen.set()
             await hand_on(frame)
 
@@ -297,6 +324,11 @@ class StreamLink(AvatarLink):
         self._viewer: Viewer | None = None
         self._runs: list[asyncio.Task] = []
 
+    @property
+    def up(self) -> bool:
+        """See :meth:`AvatarLink.up`."""
+        return bool(self._speech and self._speech.ready and self._viewer and self._viewer.seen)
+
     async def connect(self, session: dict):
         """See :meth:`AvatarLink.connect`."""
         self._speech = SpeechSocket(session["ws_url"], self._callbacks, rate=self._rate)
@@ -305,6 +337,7 @@ class StreamLink(AvatarLink):
             ice_servers=session.get("ice_servers") or [],
             on_picture=self._on_picture,
             on_sound=self._on_sound,
+            on_dropped=self._callbacks.on_dropped,
             on_lost=self._callbacks.on_lost,
         )
         self._runs = [asyncio.create_task(self._speech.run())]
@@ -314,12 +347,22 @@ class StreamLink(AvatarLink):
                 await self._speech.wait_ready()
                 await self._viewer.wait_seen()
         except TimeoutError:
-            what = "picture" if self._speech._ready.is_set() else "speech connection"
+            what = "picture" if self._speech.ready else "speech connection"
             raise SelviaAIError(
                 f"the avatar's {what} did not come. The bot's machine must be able to open "
                 "outgoing WebSocket and UDP (WebRTC) connections",
                 code="no_media",
             ) from None
+        self._runs.append(asyncio.create_task(self._watch()))
+
+    async def _watch(self):
+        """Give up on a connection that does not come back."""
+        last = time.monotonic()
+        while time.monotonic() - last < _GIVE_UP_SECS:
+            await asyncio.sleep(_RETRY_SECS)
+            if self.up:
+                last = time.monotonic()
+        await self._callbacks.on_lost("the connection broke and could not be restored")
 
     async def close(self):
         """See :meth:`AvatarLink.close`."""
