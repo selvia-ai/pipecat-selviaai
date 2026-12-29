@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pipecat-selviaai"
+dynamic = ["version"]
+description = "Selvia AI for Pipecat: a realistic 3D avatar that speaks for your bot"
+readme = "README.md"
+license = "BSD-2-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Selvia AI", email = "contact@selviaai.com" }]
+keywords = ["pipecat", "avatar", "video", "voice", "ai", "webrtc", "realtime", "selvia"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Topic :: Communications :: Conferencing",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pipecat-ai>=1.13.0,<2",
+    "aiohttp>=3.11,<4",
+    "aiortc>=1.13.0,<2",
+    "av>=14",
+    "websockets>=13.1",
+]
+
+[project.optional-dependencies]
+livekit = ["pipecat-ai[livekit]"]
+
+[project.urls]
+Documentation = "https://selviaai.com/docs/api/render/pipecat"
+Source = "https://github.com/selvia-ai/pipecat-selviaai"
+Changelog = "https://github.com/selvia-ai/pipecat-selviaai/blob/main/CHANGELOG.md"
+Website = "https://selviaai.com"
+
+[tool.hatch.version]
+path = "src/pipecat_selviaai/version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pipecat_selviaai"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE", "/examples"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["ASYNC", "B", "D", "F", "I", "RUF006", "UP"]
+ignore = ["ASYNC109", "ASYNC110", "D105", "D107"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"examples/*" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
