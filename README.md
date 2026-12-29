@@ -136,6 +136,8 @@ async def on_avatar_left(service, reason): ...
   language model chose.
 - **`BotStartedSpeakingFrame`, `BotStoppedSpeakingFrame` and the context follow the avatar**, not the voice service: after an
   interruption the context has what the visitor really heard.
+- **Your visitors' audio stays with your bot.** We get the bot's speech, its words, and when a visitor starts and stops
+  speaking. In a LiveKit room the avatar subscribes to nobody's audio or video.
 - **Computing power:** through the bot the picture is received, scaled and sent again, about one processor core at 960×540.
   Straight into a LiveKit room the bot carries no picture at all.
 - **Network:** the bot's machine opens outgoing connections only: `wss://` and WebRTC over UDP.

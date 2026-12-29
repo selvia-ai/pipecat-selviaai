@@ -202,7 +202,10 @@ class RoomLink(AvatarLink):
         await self._note(cue=cue, **({"segment": stream} if stream else {}))
 
     async def listen(self, listening: bool):
-        """See :meth:`AvatarLink.listen`. In a room the avatar hears the visitors itself."""
+        """See :meth:`AvatarLink.listen`. Nothing to send: LiveKit tells the avatar who is speaking.
+
+        The avatar subscribes to nobody's audio or video in the room.
+        """
 
     async def _note(self, **note):
         try:
