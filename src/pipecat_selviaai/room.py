@@ -38,9 +38,9 @@ class LiveKitRoom:
         transport: The bot's own ``LiveKitTransport``, already in that room.
         room_name: The room's name.
         url: Your LiveKit server; ``LIVEKIT_URL`` if not given.
-        api_key: Your LiveKit API key; ``LIVEKIT_API_KEY`` if not given. It signs the avatar's
-            token here and is not sent anywhere.
-        api_secret: Your LiveKit API secret; ``LIVEKIT_API_SECRET`` if not given.
+        api_key: Your LiveKit API key; ``LIVEKIT_API_KEY`` if not given. The avatar's token names it.
+        api_secret: Your LiveKit API secret; ``LIVEKIT_API_SECRET`` if not given. It signs the
+            avatar's token here and is not sent anywhere.
         participant_identity: The avatar's identity in the room.
         participant_name: The avatar's display name in the room.
     """
