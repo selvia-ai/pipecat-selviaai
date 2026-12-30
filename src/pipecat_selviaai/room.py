@@ -202,7 +202,8 @@ class RoomLink(AvatarLink):
         await self._note(cue=cue, **({"segment": stream} if stream else {}))
 
     async def listen(self, listening: bool):
-        """See :meth:`AvatarLink.listen`. Not sent in a room."""
+        """See :meth:`AvatarLink.listen`."""
+        await self._note(listening=listening)
 
     async def _note(self, **note):
         try:

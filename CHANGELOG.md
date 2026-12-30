@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- In a LiveKit room the avatar now looks like it listens while the visitor speaks.
+
 ## 0.1.1
 
 - While a connection to the avatar is being restored, the bot speaks with its own voice; before, what it said in that time

@@ -303,6 +303,18 @@ async def test_slow_avatar(monkeypatch):
             assert len(box.said("agent.speak")) == 1
 
 
+async def test_visitor_speaks_while_starting():
+    async with Box() as box:
+        box.slow = 0.5
+        async with bot(box) as b:
+            await b.worker.queue_frames([UserStartedSpeakingFrame()])
+            await until(lambda: box.calls)
+            assert not b.ready.is_set()
+            await until(lambda: box.said("agent.start_listening"))
+            await b.worker.queue_frames([UserStoppedSpeakingFrame()])
+            await until(lambda: box.said("agent.stop_listening"))
+
+
 async def test_visitor_gone_while_starting():
     async with Box() as box:
         box.slow = 0.5
@@ -493,3 +505,17 @@ async def test_room_reports_after_an_interruption():
     await asyncio.sleep(0)
     assert news == [("started", "a"), ("started", "c"), ("finished", "c")]
     assert Bot.rpcs == ["lk.clear_buffer"]
+
+
+async def test_listens_in_a_room():
+    """The avatar doesn't hear the visitor in a room: the bot tells it when to look like it listens."""
+    sent = []
+
+    async def publish_data(payload, **options):
+        sent.append((json.loads(payload), options["topic"], options["destination_identities"]))
+
+    link = RoomLink(SimpleNamespace(participant_identity="her", transport=None), None, rate=24000)
+    link._room = SimpleNamespace(local_participant=SimpleNamespace(publish_data=publish_data))
+    await link.listen(True)
+    await link.listen(False)
+    assert sent == [({"listening": on}, "selvia.speech", ["her"]) for on in (True, False)]

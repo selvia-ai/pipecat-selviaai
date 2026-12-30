@@ -159,6 +159,7 @@ class SelviaAIVideoService(AIService):
 
         self._session_id: str | None = None
         self._link: AvatarLink | None = None
+        self._visitor_speaks = False
         self._start_task: asyncio.Task | None = None
         self._settled = asyncio.Event()  # it is known who speaks: the avatar or the bot itself
         self._closed = asyncio.Event()
@@ -290,6 +291,8 @@ class SelviaAIVideoService(AIService):
                 return
             await link.connect(session)
             self._link = link
+            if self._visitor_speaks:
+                await link.listen(True)
             logger.info(f"{self}: the avatar is ready (session {self._session_id})")
             await self._call_event_handler("on_avatar_ready")
         except asyncio.CancelledError:
@@ -346,8 +349,10 @@ class SelviaAIVideoService(AIService):
             await self._read_along(frame)
         elif isinstance(frame, InterruptionFrame):
             await self._interrupt()
-        elif isinstance(frame, (UserStartedSpeakingFrame, UserStoppedSpeakingFrame)) and self._link:
-            await self._link.listen(isinstance(frame, UserStartedSpeakingFrame))
+        elif isinstance(frame, (UserStartedSpeakingFrame, UserStoppedSpeakingFrame)):
+            self._visitor_speaks = isinstance(frame, UserStartedSpeakingFrame)
+            if self._link:
+                await self._link.listen(self._visitor_speaks)
         if frame.pts and self._saying and direction == FrameDirection.DOWNSTREAM:
             frame.pts += self._shift  # words count as said when the avatar says them
         await self.push_frame(frame, direction)
